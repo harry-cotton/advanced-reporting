@@ -8,6 +8,7 @@ secrets/
 
 # Data & generated outputs
 data/raw/*
+data/raw*/
 data/interim/*
 data/processed/*
 outputs/*
