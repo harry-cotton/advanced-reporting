@@ -109,7 +109,11 @@ def _weekly_agg(df: pd.DataFrame, group_cols: list[str]) -> pd.DataFrame:
     df["date"] = _weekly_key(df["date"])
     keys = ["date"] + list(group_cols)
     sum_cols = METRIC_COLS + [c for c in ENGAGEMENT_COLS if c in df.columns]
-    return (df.groupby(keys, as_index=False)[sum_cols].sum()
+    # min_count=1: pandas' default (min_count=0) sums an all-NaN group to 0.0, which
+    # would silently turn "never measured" into "measured zero" for an engagement
+    # column no source in this pull populated (METRIC_COLS are already NaN-free by
+    # this point — clean_ad_data() fillna(0)'d them — so min_count=1 is a no-op there).
+    return (df.groupby(keys, as_index=False)[sum_cols].sum(min_count=1)
               .sort_values(keys).reset_index(drop=True))
 
 
@@ -146,7 +150,13 @@ def fill_calendar(df: pd.DataFrame, group_cols: list[str], *, freq: str,
 def to_weekly(df: pd.DataFrame) -> pd.DataFrame:
     """National weekly per-channel table (sum geos + campaigns), gap-filled per channel."""
     weekly = _weekly_agg(df, ["channel"])
-    cols = METRIC_COLS + [c for c in ENGAGEMENT_COLS if c in weekly.columns]
+    # Only hand fill_calendar an engagement column if it has at least one real value —
+    # schema.normalize() adds every optional engagement column with a NaN default even
+    # when a source never measures it, and fill_calendar's fillna(0.0) would otherwise
+    # blanket that all-NaN column to 0.0, turning "never measured" into "measured zero"
+    # (0.0 is not null, so downstream `.notna().any()` presence checks wrongly pass).
+    cols = METRIC_COLS + [c for c in ENGAGEMENT_COLS
+                          if c in weekly.columns and weekly[c].notna().any()]
     return fill_calendar(weekly, ["channel"], freq="W-MON", metric_cols=cols)
 
 
@@ -157,7 +167,10 @@ def to_weekly_geo(df: pd.DataFrame) -> pd.DataFrame:
     geo-level MMM. National ``to_weekly`` equals this summed over geo.
     """
     weekly = _weekly_agg(df, ["channel", "geo"])
-    cols = METRIC_COLS + [c for c in ENGAGEMENT_COLS if c in weekly.columns]
+    # See to_weekly(): skip engagement columns with no real value anywhere, so a
+    # never-measured column stays NaN instead of being zero-filled by fill_calendar.
+    cols = METRIC_COLS + [c for c in ENGAGEMENT_COLS
+                          if c in weekly.columns and weekly[c].notna().any()]
     return fill_calendar(weekly, ["channel", "geo"], freq="W-MON", metric_cols=cols)
 
 

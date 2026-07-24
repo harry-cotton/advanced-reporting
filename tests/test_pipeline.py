@@ -341,6 +341,22 @@ def test_to_weekly_geo_keeps_geo_and_sums_days():
     assert clean.to_weekly(df)["spend"].iloc[0] == 160.0       # geos summed for national
 
 
+def test_never_measured_engagement_column_stays_nan_not_zero():
+    # A source that never measures key_events (e.g. no GA4 file) should leave it NaN
+    # ("not measured") all the way through to_weekly/to_weekly_geo — not 0.0. Both
+    # _weekly_agg's plain .sum() (min_count=0 default) and fill_calendar's fillna(0.0)
+    # can independently turn an all-NaN column into a false "measured zero", which then
+    # makes agent.intake.outcome_coverage() wrongly report it as present/measured.
+    df = _canon_rows([("2025-01-06", "meta", "p", "US-NE", 100.0),
+                      ("2025-01-13", "meta", "p", "US-NE", 200.0)])
+    df["date"] = pd.to_datetime(df["date"])
+    assert df["key_events"].isna().all()               # helper never populates it
+    weekly = clean.to_weekly(df)
+    assert "key_events" not in weekly.columns or weekly["key_events"].isna().all()
+    weekly_geo = clean.to_weekly_geo(df)
+    assert "key_events" not in weekly_geo.columns or weekly_geo["key_events"].isna().all()
+
+
 def test_dq_flags_spend_spike():
     df = _canon_rows([("2025-01-06", "meta", "p", "US-NE", 100.0),
                       ("2025-01-13", "meta", "p", "US-NE", 500.0)])
