@@ -73,6 +73,19 @@ def _num(s) -> pd.Series:
         errors="coerce")
 
 
+# US/Canada timezone abbreviations some exports append to a date/time string. pandas
+# recognizes a few (e.g. EST) but not their daylight-saving counterpart (e.g. EDT), so a
+# daily export whose rows span a DST transition fails to parse roughly half its dates
+# unless the abbreviation is stripped first -- only the date is needed, not the offset.
+_TZ_ABBREV_RE = re.compile(
+    r"\s+(?:E[SD]T|C[SD]T|M[SD]T|P[SD]T|A[SD]T|HST|AK[SD]T|UTC|GMT)\b", re.IGNORECASE)
+
+
+def _strip_tz_abbrev(s) -> pd.Series:
+    """Drop a trailing timezone abbreviation (EST/EDT/...) from date strings before parsing."""
+    return pd.Series(s).astype(str).str.replace(_TZ_ABBREV_RE, "", regex=True)
+
+
 def _pick(df: pd.DataFrame, *variants, required: bool = True, default=None):
     """First present column among ``variants`` (case/whitespace-insensitive) as a Series.
 
@@ -380,7 +393,7 @@ def read_generic_campaign_export(path, mappings=None, *, channel: str | None = N
         if col in out.columns:
             out[col] = _num(out[col])
     if "date" in out.columns:
-        out["date"] = pd.to_datetime(out["date"], errors="coerce")
+        out["date"] = pd.to_datetime(_strip_tz_abbrev(out["date"]), errors="coerce")
     for col in schema.METRIC_COLUMNS:     # absent metrics = NaN "not measured" — the
         if col not in out.columns:        # detection signature already guarantees
             out[col] = float("nan")       # date + spend + campaign are real columns

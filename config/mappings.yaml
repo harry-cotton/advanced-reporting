@@ -54,12 +54,12 @@ ga4_export:
 # "Leads") are NOT global synonyms; assert those consciously in a per-source map or a
 # bespoke reader instead.
 column_synonyms:
-  date: [date, day, date_start, "start date", "start date (in utc)"]
+  date: [date, day, date_start, "start date", "start date (in utc)", "start time"]
   campaign: [campaign, "campaign name", campaign_name]
   channel: [channel, platform, "campaign type", network]
   geo: [geo, region, country, market]
   spend: [spend, cost, "amount spent", "total spent", "total spend", cost_usd, "media cost"]
-  impressions: [impressions, "impr.", impr, imps]
+  impressions: [impressions, "impr.", impr, imps, "paid impressions"]
   clicks: [clicks, "link clicks", link_clicks, "swipe ups", swipes]
   conversions: [conversions, "conv."]
   platform_revenue: ["conv. value", "conversion value", action_values, "purchases conversion value"]
