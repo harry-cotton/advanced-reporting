@@ -65,20 +65,23 @@ def _records(df: pd.DataFrame, formats: dict) -> list[dict]:
 
 def _insight_facts(weekly: pd.DataFrame, hist: pd.DataFrame | None,
                    kpi_label: str, budget: dict | None,
-                   stages: pd.DataFrame | None = None) -> dict:
+                   stages: pd.DataFrame | None = None,
+                   kpi_metric: str | None = None) -> dict:
     money, count = insights._money, lambda v: f"{float(v):,.0f}"
     ratio = lambda v: f"{float(v):.1f}x"  # noqa: E731
     facts: dict = {}
 
     facts["headline_tiles"] = [
         {k: t[k] for k in ("label", "value", "delta", "help") if t.get(k) is not None}
-        for t in insights.headline_tiles(weekly, kpi_label)]
+        for t in insights.headline_tiles(
+            weekly, kpi_label, kpi_metric=kpi_metric)]
     facts["headline_tiles_note"] = (
         "tile VALUES are full-period totals over PAID campaigns; deltas compare the "
         "last 4 weeks to the prior 4. The scorecard's blended figures divide paid "
         "spend by ALL-traffic outcomes — a different denominator; never equate them.")
 
-    if b := insights.kpi_trend_insight(weekly, kpi_label):
+    if b := insights.kpi_trend_insight(
+            weekly, kpi_label, kpi_metric=kpi_metric):
         facts["kpi_trend"] = {"title": b["title"], "narrative": b["narrative"]}
     if b := insights.claims_vs_measured_insight(weekly, kpi_label):
         facts["claims_vs_measured"] = {
@@ -87,7 +90,8 @@ def _insight_facts(weekly: pd.DataFrame, hist: pd.DataFrame | None,
             "per_channel": _records(b["per_channel"], {
                 "channel": str, "claimed": count, "measured": count,
                 "ratio": ratio})}
-    if b := insights.cost_per_outcome_insight(weekly, kpi_label):
+    if b := insights.cost_per_outcome_insight(
+            weekly, kpi_label, kpi_metric=kpi_metric):
         facts["cost_per_outcome"] = {
             "title": b["title"], "narrative": b["narrative"],
             "outcome_label": b["outcome_label"], "measured": b["measured"],
@@ -116,9 +120,11 @@ def _insight_facts(weekly: pd.DataFrame, hist: pd.DataFrame | None,
 
 
 def _scorecard_facts(weekly: pd.DataFrame, tier: str, targets: dict,
-                     kpi_label: str, config_target_keys: set | None = None) -> dict:
+                     kpi_label: str, config_target_keys: set | None = None,
+                     kpi_metric: str | None = None) -> dict:
     sc = insights.tier_scorecard(weekly, tier, targets=targets, kpi_label=kpi_label,
-                                 config_target_keys=config_target_keys)
+                                 config_target_keys=config_target_keys,
+                                 kpi_metric=kpi_metric)
     return {
         "tier": sc["label"],
         # provenance is explicit so prose can't call an industry benchmark a "client
@@ -215,10 +221,11 @@ def build_facts(root: Path | None = None) -> tuple[dict, list[dict]] | None:
                        str(weekly["date"].max().date())],
         "n_paid_channels": len(insights._paid_channels(weekly)),
         "insights": _insight_facts(weekly, hist, kpi_label, res.budget,
-                                   stages=stages),
+                                   stages=stages, kpi_metric=res.kpi_metric),
         "primary_tier_scorecard": _scorecard_facts(
             weekly, tier, targets, kpi_label,
-            config_target_keys=set(res.client_target_keys)),
+            config_target_keys=set(res.client_target_keys),
+            kpi_metric=res.kpi_metric),
     }
     if (m := _mmm_facts(mmm)) is not None:
         facts["mmm"] = m

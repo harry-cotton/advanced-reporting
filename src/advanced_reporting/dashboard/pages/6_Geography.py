@@ -64,9 +64,11 @@ hist = scope_to_sources(_load_hist(str(history_f), history_f.stat().st_mtime), c
 # this data. Works on the store frame — the resolver only touches base columns.
 _res = resolve_framing(hist, ROOT, cfg=cfg, spec=_spec)
 KPI = _res.kpi_label
+KPI_METRIC = _res.kpi_metric
 theme.intake_banner(_res)
-st.caption(f"Where **{KPI}** come from: GA4-measured (all traffic) by field-office "
-           "region, with the CRM's submitted applications alongside. Descriptive — "
+st.caption(f"Where **{KPI}** come from by field-office region "
+           f"({insights._metric_provenance(KPI_METRIC)}), with the CRM's submitted "
+           "applications alongside. Descriptive — "
            "regional demand, not media attribution.")
 _kpi_rel = _data.get("kpi_path")
 _kpi_f = (ROOT / _kpi_rel) if _kpi_rel else None
@@ -81,9 +83,10 @@ if hist.empty:
     st.info("No rows for the current filter — widen the date range or channel selection.")
     st.stop()
 
-geo = drilldown.geo_summary(hist, kpi=kpi, populations=POPS)
-if geo.empty or not geo["key_events"].notna().any():
-    st.info("No geo-grained measured outcomes in the current selection.")
+geo = drilldown.geo_summary(
+    hist, kpi=kpi, populations=POPS, kpi_metric=KPI_METRIC)
+if geo.empty or not insights._metric_usable(geo, KPI_METRIC):
+    st.info("No geo-grained values for the selected primary metric.")
     st.stop()
 
 # --- headline ------------------------------------------------------------------------
@@ -102,7 +105,7 @@ else:
 
 # --- the national heat map -----------------------------------------------------------
 _MAP_METRICS = {
-    f"{KPI.capitalize()}": ("key_events", "count"),
+    f"{KPI.capitalize()}": (KPI_METRIC, "count"),
     "Vs population (index)": ("vs_population", "index"),
 }
 if not _has_idx:
@@ -156,12 +159,12 @@ if GEO_STATES:
                "Pacific Southwest + Northern California combined — a state can't be "
                "split on a state-level map.")
 else:
-    ranked = geo.sort_values("key_events")
+    ranked = geo.sort_values(KPI_METRIC)
     fig = go.Figure(go.Bar(
-        y=[_geo_label(g) for g in ranked["geo"]], x=ranked["key_events"],
+        y=[_geo_label(g) for g in ranked["geo"]], x=ranked[KPI_METRIC],
         orientation="h", marker_color=theme.MEASURED,
-        text=[f"{v:,.0f}" for v in ranked["key_events"]], textposition="outside"))
-    fig.update_xaxes(range=[0, float(ranked["key_events"].max()) * 1.2])
+        text=[f"{v:,.0f}" for v in ranked[KPI_METRIC]], textposition="outside"))
+    fig.update_xaxes(range=[0, float(ranked[KPI_METRIC].max()) * 1.2])
     theme.plotly_chart(fig, xfmt="count", height=80 + 40 * len(ranked), legend=False)
     st.caption("Set `data.geo_states` in config (region → member states) to render "
                "the national heat map.")
@@ -169,15 +172,15 @@ else:
 # --- the per-region table --------------------------------------------------------------
 st.divider()
 theme.action_title("Region by region",
-                   f"{KPI.capitalize()} are GA4-measured across all traffic; submitted "
+                   f"{KPI.capitalize()} are {insights._metric_provenance(KPI_METRIC)}; submitted "
                    "applications are the CRM matchback; spend is paid media.")
 tbl = geo.copy()
 tbl.insert(0, "region", tbl["geo"].map(_geo_label))
 _colcfg = {
     "region": st.column_config.TextColumn("Region"),
     "geo": st.column_config.TextColumn("Code"),
-    "key_events": st.column_config.NumberColumn(KPI.capitalize(), format="%,.0f"),
-    "start_share": st.column_config.NumberColumn("Share", format="percent"),
+    KPI_METRIC: st.column_config.NumberColumn(KPI.capitalize(), format="%,.0f"),
+    "kpi_share": st.column_config.NumberColumn("Share", format="percent"),
     "submitted_applications": st.column_config.NumberColumn("Submitted apps (CRM)",
                                                             format="%,.0f"),
     "spend": st.column_config.NumberColumn("Paid spend", format="$%,.0f"),

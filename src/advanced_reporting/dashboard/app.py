@@ -24,6 +24,7 @@ from advanced_reporting.agent.commentary_agent import (  # noqa: E402
 from advanced_reporting.agent.validate import BLOCK_CATALOG  # noqa: E402
 from advanced_reporting.dashboard import filters, insights, theme  # noqa: E402
 from advanced_reporting.reporting import lens as L  # noqa: E402
+from advanced_reporting.reporting import objectives as O  # noqa: E402
 from advanced_reporting.reporting.framing import resolve_framing  # noqa: E402
 from advanced_reporting.utils import load_config  # noqa: E402
 
@@ -83,6 +84,7 @@ spec, spec_note = load_active_spec(ROOT)
 # a sidebar filter can't flap the verdict.
 _res = resolve_framing(weekly_all, ROOT, cfg=cfg, spec=spec, stages=_stages_df)
 kpi_label = _res.kpi_label
+kpi_metric = _res.kpi_metric
 _stages_df = _res.stages
 budget_cfg = _res.budget
 
@@ -98,6 +100,17 @@ if weekly.empty:
             "in the sidebar.")
     st.stop()
 
+_campaign_data = O.campaign_weekly(hist) if hist is not None else pd.DataFrame()
+_campaign_assignments = O.campaign_objective_table(
+    _campaign_data, overrides=_res.campaign_objectives)
+_objective_metrics = O.resolve_objective_metrics(
+    _campaign_data, _campaign_assignments, configured=_res.objective_metrics)
+_portfolio = O.portfolio_summary(
+    _campaign_data, _campaign_assignments, _objective_metrics)
+if len(_portfolio) == 1:
+    kpi_metric = _portfolio[0]["metric"]
+    kpi_label = _portfolio[0]["metric_label"].lower()
+
 # --- masthead -------------------------------------------------------------------
 st.title("How the campaign is doing")
 theme.intake_banner(_res)
@@ -105,8 +118,8 @@ lo, hi = weekly["date"].min(), weekly["date"].max()
 n_paid = len(insights._paid_channels(weekly))
 _ai_on = bool(rep.get("ai_commentary"))
 _cap, _edit = st.columns([6, 1])
-_cap.caption(f"{lo:%d %b %Y} – {hi:%d %b %Y} · {n_paid} paid channels · outcome "
-             f"measured as **{kpi_label}**. Click any channel to focus the whole "
+_cap.caption(f"{lo:%d %b %Y} – {hi:%d %b %Y} · {n_paid} paid channels · primary "
+             f"metric **{kpi_label}**. Click any channel to focus the whole "
              "dashboard on it.")
 _edit.page_link("pages/0_Setup.py", label="framing · edit", icon="✏️")
 if spec_note:
@@ -116,15 +129,81 @@ if spec_note:
 _watch_flags = spec.get("watch_flags") if spec else None
 filters.focus_chip()
 
+# A mixed-objective portfolio cannot honestly share one "results" denominator.
+# Show each objective separately, then stop before the single-KPI story below.
+if len(_portfolio) > 1:
+    st.subheader("Portfolio by campaign objective")
+    st.caption(
+        "These campaigns have different jobs, so their outcomes are shown in "
+        "separate sections. Spend can be totaled across the portfolio; awareness, "
+        "engagement, and conversion results are not combined.")
+    _shared = st.columns(3)
+    with _shared[0]:
+        theme.metric_card(
+            "Portfolio spend",
+            insights._money(sum(s["spend"] for s in _portfolio)))
+    with _shared[1]:
+        theme.metric_card(
+            "Campaigns", f"{_campaign_assignments['campaign_key'].nunique():,}")
+    with _shared[2]:
+        theme.metric_card("Objectives", f"{len(_portfolio)}")
+    st.divider()
+
+    for _section in _portfolio:
+        _metric_label = _section["metric_label"]
+        theme.action_title(
+            f"{_section['label']} campaigns delivered "
+            f"{_section['value']:,.0f} {_metric_label.lower()}",
+            f"{_section['campaign_count']} campaign(s) · "
+            f"{insights._money(_section['spend'])} spend · descriptive only.")
+        _cards, _trend_col = st.columns([1, 2.2])
+        with _cards:
+            theme.metric_card(_metric_label, f"{_section['value']:,.0f}")
+            theme.metric_card(
+                f"Cost / {insights._singular(_metric_label.lower())}",
+                insights._money(_section["cost_per"]))
+        with _trend_col:
+            _trend = _section["trend"]
+            _fig = go.Figure(go.Scatter(
+                x=_trend["date"], y=_trend["value"], mode="lines+markers",
+                line=dict(color=theme.ACCENT, width=2.5),
+                marker=dict(size=6)))
+            theme.plotly_chart(_fig, yfmt="count", height=250, legend=False)
+
+        _per = _section["per_campaign"].copy()
+        _per["objective"] = _section["label"]
+        _per["primary_metric"] = _metric_label
+        _per["primary_value"] = _per.pop("value")
+        st.dataframe(
+            _per[["channel", "campaign", "objective", "primary_metric",
+                  "spend", "primary_value", "cost_per"]],
+            hide_index=True, use_container_width=True,
+            column_config={
+                "channel": "Channel",
+                "campaign": "Campaign",
+                "objective": "Objective",
+                "primary_metric": "Primary metric",
+                "spend": st.column_config.NumberColumn("Spend", format="$%,.0f"),
+                "primary_value": st.column_config.NumberColumn(
+                    _metric_label, format="%,.0f"),
+                "cost_per": st.column_config.NumberColumn(
+                    f"Cost / {insights._singular(_metric_label.lower())}",
+                    format="$%,.2f"),
+            })
+        st.divider()
+    st.caption(
+        "Edit campaign objectives and each group’s primary metric on Setup.")
+    st.stop()
+
 # --- executive hero + supporting tiles ---------------------------------------------
 # One number owns the top: the primary outcome, large, with an honest sparkline (the
 # flight's part-weeks trimmed so the trend doesn't show a false end-cliff). The rest
 # support it. Falls back to a plain row if the outcome tile can't be identified.
-tiles = insights.headline_tiles(weekly, kpi_label)
+tiles = insights.headline_tiles(weekly, kpi_label, kpi_metric=kpi_metric)
 _hero = next((t for t in tiles if t["delta_color"] == "normal"), tiles[0] if tiles else None)
 if _hero is not None:
     _support = [t for t in tiles if t is not _hero]
-    _ocol = "key_events" if insights._has_measured(weekly) else "conversions"
+    _ocol = kpi_metric
     _ser = (weekly[weekly["channel"].isin(insights._paid_channels(weekly))]
             .groupby("date")[_ocol].sum(min_count=1).sort_index())
     _ser = _ser.drop([e for e in insights._partial_edge_weeks(_ser) if e in _ser.index])
@@ -132,8 +211,8 @@ if _hero is not None:
     with hcol:
         theme.hero_card(_hero["label"], _hero["value"], delta=_hero["delta"],
                         delta_color=_hero["delta_color"], spark=_ser.tolist(),
-                        sub=("analytics-measured, paid campaigns"
-                             if insights._has_measured(weekly) else "platform-claimed"))
+                        sub=(f"{insights._metric_provenance(kpi_metric)}, "
+                             "paid campaigns"))
     with scol:
         scols = st.columns(len(_support))
         for c, t in zip(scols, _support):
@@ -149,7 +228,8 @@ else:
 st.divider()
 
 # --- the hero chart: monthly spend + cost per outcome (the "how are we doing" read) ---
-_eff = insights.spend_efficiency_trend(weekly, kpi_label)
+_eff = insights.spend_efficiency_trend(
+    weekly, kpi_label, kpi_metric=kpi_metric)
 if _eff:
     theme.action_title(_eff["title"],
                        "Monthly paid spend (bars) with cost per analytics-measured "
@@ -161,7 +241,8 @@ if _eff:
                 height=300)
     st.divider()
 
-theme.lede(insights.topline_summary(weekly, kpi_label))
+theme.lede(insights.topline_summary(
+    weekly, kpi_label, kpi_metric=kpi_metric))
 
 # --- tier scorecard: Awareness / Engagement / Action goal gauges -------------------
 _TIER_BY_LABEL = {"Awareness": "reach", "Engagement": "intent", "Action": "outcome"}
@@ -181,7 +262,8 @@ _tier = _TIER_BY_LABEL.get(_tier_label or _default_label, "reach")
 _targets = _res.targets
 _cfg_keys = set(_res.client_target_keys)
 _sc = insights.tier_scorecard(weekly, _tier, targets=_targets, kpi_label=kpi_label,
-                              config_target_keys=_cfg_keys)
+                              config_target_keys=_cfg_keys,
+                              kpi_metric=kpi_metric)
 
 
 def _tier_heading(sc: dict) -> str:
@@ -319,7 +401,8 @@ def _render_focus_block(spec: L.ReportSpec, wk: pd.DataFrame, kpi_label: str) ->
 
     elif fm == "conversions":
         b_cv = insights.claims_vs_measured_insight(scoped, kpi_label)
-        b_cp = insights.cost_per_outcome_insight(scoped, kpi_label)
+        b_cp = insights.cost_per_outcome_insight(
+            scoped, kpi_label, kpi_metric=kpi_metric)
         with left:
             if b_cv:
                 per = b_cv["per_channel"]
@@ -448,7 +531,8 @@ def _ai_aside(block: str) -> None:
 
 
 def _block_kpi_trend() -> None:
-    b = insights.kpi_trend_insight(weekly, kpi_label)
+    b = insights.kpi_trend_insight(
+        weekly, kpi_label, kpi_metric=kpi_metric)
     if not b:
         return
     with _narrow():
@@ -503,7 +587,8 @@ def _block_claims_vs_measured() -> None:
 
 
 def _block_cost_per_outcome() -> None:
-    b = insights.cost_per_outcome_insight(weekly, kpi_label)
+    b = insights.cost_per_outcome_insight(
+        weekly, kpi_label, kpi_metric=kpi_metric)
     if not b:
         return
     with _narrow():

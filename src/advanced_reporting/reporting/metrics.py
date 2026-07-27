@@ -26,6 +26,25 @@ BASE_INPUTS = ("spend", "impressions", "clicks", "conversions", "platform_revenu
                "sessions", "engaged_sessions", "page_views", "video_views", "key_events",
                "conditional_offers", "final_offers")
 
+# Count-like base quantities that may serve as the engagement's primary KPI.  A KPI
+# must also have a positive value in the loaded data before the intake form offers it.
+KPI_METRICS = ("key_events", "conversions", "clicks", "impressions", "video_views",
+               "page_views", "sessions", "engaged_sessions")
+
+# Registry metric used to grade cost per selected KPI.  Keeping this mapping beside
+# the base vocabulary gives Setup, the resolver, and every reporting surface one
+# shared definition.
+KPI_COST_METRICS = {
+    "key_events": "cost_per_key_event",
+    "conversions": "cpa",
+    "clicks": "cpc",
+    "impressions": "cost_per_impression",
+    "video_views": "cost_per_video_view",
+    "page_views": "cost_per_page_view",
+    "sessions": "cost_per_session",
+    "engaged_sessions": "cost_per_engaged_session",
+}
+
 _VALID_FORMATS = ("count", "currency", "pct", "ratio")
 
 

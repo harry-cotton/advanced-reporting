@@ -162,27 +162,32 @@ def creative_initiative_table(hist: pd.DataFrame) -> pd.DataFrame:
 
 
 def geo_summary(hist: pd.DataFrame, kpi: pd.DataFrame | None = None,
-                populations: dict | None = None) -> pd.DataFrame:
+                populations: dict | None = None,
+                kpi_metric: str = "key_events") -> pd.DataFrame:
     """Per-geo rollup for the Geography page.
 
-    Columns: geo, spend (paid), key_events (GA4-measured, ALL traffic), start_share,
-    plus submitted_applications when the CRM KPI frame is given, and pop_share /
-    vs_population (start share / population share) when population weights exist.
-    ``vs_population`` reads as an over/under-index: 1.0 = starts proportional to
-    population; provenance stays descriptive (never causal).
+    Columns: geo, spend (paid), the selected KPI, kpi_share, plus
+    submitted_applications when the CRM KPI frame is given, and pop_share /
+    vs_population (KPI share / population share) when population weights exist.
+    ``vs_population`` reads as an over/under-index; provenance stays descriptive.
     """
     d = hist[hist["geo"].fillna("") != ""]
     if d.empty:
-        return pd.DataFrame(columns=["geo", "spend", "key_events", "start_share"])
+        return pd.DataFrame(columns=["geo", "spend", kpi_metric, "kpi_share"])
+    if kpi_metric not in d.columns:
+        return pd.DataFrame(columns=["geo", "spend", kpi_metric, "kpi_share"])
     per = (d.groupby("geo")
-             .agg(spend=("spend", "sum"), key_events=("key_events", "sum"))
+             .agg(spend=("spend", "sum"), **{kpi_metric: (kpi_metric, "sum")})
              .reset_index())
-    total = float(per["key_events"].sum())
-    per["start_share"] = per["key_events"] / total if total else pd.NA
+    total = float(per[kpi_metric].sum())
+    per["kpi_share"] = per[kpi_metric] / total if total else pd.NA
+    # Backward-compatible alias for existing callers/tests.
+    if kpi_metric == "key_events":
+        per["start_share"] = per["kpi_share"]
     if kpi is not None and {"geo", "submitted_applications"}.issubset(kpi.columns):
         sub = (kpi.groupby("geo", as_index=False)["submitted_applications"].sum())
         per = per.merge(sub, on="geo", how="left")
     if populations:
         per["pop_share"] = per["geo"].map(populations)
-        per["vs_population"] = per["start_share"] / per["pop_share"]
-    return per.sort_values("key_events", ascending=False).reset_index(drop=True)
+        per["vs_population"] = per["kpi_share"] / per["pop_share"]
+    return per.sort_values(kpi_metric, ascending=False).reset_index(drop=True)

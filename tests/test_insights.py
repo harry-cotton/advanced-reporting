@@ -69,6 +69,29 @@ def test_cost_per_outcome_ranking():
     assert "platform-claimed" in unmeasured["narrative"]
 
 
+def test_selected_kpi_metric_drives_tiles_trend_cost_and_scorecard():
+    wk = _weekly().assign(clicks=lambda d: d["conversions"] * 10)
+    tiles = insights.headline_tiles(
+        wk, "landing visits", kpi_metric="clicks")
+    assert any(t["label"] == "Landing visits" for t in tiles)
+
+    trend = insights.kpi_trend_insight(
+        wk, "landing visits", kpi_metric="clicks")
+    assert trend["label"] == "landing visits"
+    assert float(trend["series"].sum().sum()) == pytest.approx(
+        float(wk["clicks"].sum()))
+
+    cost = insights.cost_per_outcome_insight(
+        wk, "landing visits", kpi_metric="clicks")
+    per = cost["per_channel"].set_index("channel")
+    assert per.loc["meta", "cost_per"] == pytest.approx(
+        8000 / wk.loc[wk["channel"] == "meta", "clicks"].sum())
+
+    score = insights.tier_scorecard(
+        wk, "outcome", kpi_label="landing visits", kpi_metric="clicks")
+    assert any(label.startswith("Landing visits") for label, _ in score["grid"])
+
+
 # --- partial (clipped) edge weeks: a flight that starts/ends mid-week -------------------
 def _weekly_clipped_edges() -> pd.DataFrame:
     """12 weeks, flat interior (200 outcome / $2k), first & last clipped to ~45% — the

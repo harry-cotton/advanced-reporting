@@ -67,7 +67,29 @@ def _paid_channels(weekly: pd.DataFrame) -> list[str]:
 
 
 def _has_measured(weekly: pd.DataFrame) -> bool:
-    return "key_events" in weekly.columns and weekly["key_events"].notna().any()
+    return _metric_usable(weekly, "key_events")
+
+
+def _metric_usable(weekly: pd.DataFrame, metric: str) -> bool:
+    if metric not in weekly.columns:
+        return False
+    values = pd.to_numeric(weekly[metric], errors="coerce")
+    return values.notna().any() and float(values.fillna(0).sum()) > 0
+
+
+def _selected_metric(weekly: pd.DataFrame, kpi_metric: str | None = None) -> str:
+    if kpi_metric in M.KPI_METRICS and _metric_usable(weekly, kpi_metric):
+        return kpi_metric
+    return next((m for m in M.KPI_METRICS if _metric_usable(weekly, m)),
+                "conversions")
+
+
+def _metric_provenance(metric: str) -> str:
+    if metric == "key_events":
+        return "analytics-measured"
+    if metric == "conversions":
+        return "platform-claimed"
+    return "platform-reported"
 
 
 def _trend_phrase(pct: float) -> str:
@@ -124,16 +146,18 @@ def _recent_vs_prior(series: pd.Series, window: int = 4,
 
 
 # ---------------------------------------------------------------- headline tile row
-def headline_tiles(weekly: pd.DataFrame, kpi_label: str = "key events") -> list[dict]:
+def headline_tiles(weekly: pd.DataFrame, kpi_label: str = "key events",
+                   kpi_metric: str | None = None) -> list[dict]:
     """Executive KPI tiles with 4-week deltas (design feedback: Grow-style top row).
 
     Each tile: ``{"label", "value", "delta", "delta_color", "help"}`` — ``delta`` is a
     ready-formatted "±N% vs prior 4 wks" string (None when there's no prior period);
     ``delta_color`` is "inverse" for costs (down = good).
     """
-    measured = _has_measured(weekly)
-    col = "key_events" if measured else "conversions"
-    out_label = kpi_label if measured else "claimed conversions"
+    col = _selected_metric(weekly, kpi_metric)
+    measured = col == "key_events"
+    out_label = (kpi_label if kpi_metric is not None or measured
+                 else "claimed conversions")
     paid = weekly[weekly["channel"].isin(_paid_channels(weekly))]
 
     spend_w = paid.groupby("date")["spend"].sum().sort_index()
@@ -154,8 +178,7 @@ def headline_tiles(weekly: pd.DataFrame, kpi_label: str = "key events") -> list[
          "delta_color": "off", "help": "Paid media spend over the reporting period."},
         {"label": out_label.capitalize(), "value": f"{total_out:,.0f}",
          "delta": _delta(out_w), "delta_color": "normal",
-         "help": ("Analytics-measured outcomes on paid campaigns." if measured
-                  else "Platform-claimed conversions — no analytics series yet.")},
+         "help": f"{_metric_provenance(col).capitalize()} primary metric on paid campaigns."},
     ]
     if total_out > 0:
         cost_w = (spend_w / out_w).replace([float("inf")], float("nan"))
@@ -164,7 +187,7 @@ def headline_tiles(weekly: pd.DataFrame, kpi_label: str = "key events") -> list[
             "value": _money(float(spend_w.sum()) / total_out),
             "delta": _delta(cost_w.dropna()), "delta_color": "inverse",
             "help": "Total paid spend over total outcomes; lower is better."})
-    if measured and "conversions" in weekly.columns:
+    if col == "key_events" and "conversions" in weekly.columns:
         claimed = float(paid["conversions"].sum())
         if claimed > 0 and total_out > 0:
             tiles.append({
@@ -189,23 +212,23 @@ def headline_tiles(weekly: pd.DataFrame, kpi_label: str = "key events") -> list[
 
 
 def spend_efficiency_trend(weekly: pd.DataFrame,
-                           kpi_label: str = "key events") -> dict | None:
-    """The exec hero chart: monthly paid spend (bars) + cost per measured outcome
+                           kpi_label: str = "key events",
+                           kpi_metric: str | None = None) -> dict | None:
+    """The exec hero chart: monthly paid spend (bars) + cost per selected KPI
     (line) — the one picture of "how are we doing" over the flight.
 
-    Paid campaigns only (same scope as the tile row); months with no measured
-    outcomes get a NaN cost (gap in the line), never a fake zero. Returns None
-    without a measured series — a claimed-cost hero would grade the platforms'
-    own homework at the top of the page.
+    Paid campaigns only (same scope as the tile row); months with no KPI volume get
+    a NaN cost (gap in the line), never a fake zero.
     """
-    if not _has_measured(weekly) or "spend" not in weekly.columns:
+    col = _selected_metric(weekly, kpi_metric)
+    if not _metric_usable(weekly, col) or "spend" not in weekly.columns:
         return None
     paid = weekly[weekly["channel"].isin(_paid_channels(weekly))].copy()
     if paid.empty:
         return None
     paid["month"] = paid["date"].dt.to_period("M").dt.to_timestamp()
     mo = (paid.groupby("month")
-              .agg(spend=("spend", "sum"), outcomes=("key_events", "sum"))
+              .agg(spend=("spend", "sum"), outcomes=(col, "sum"))
               .reset_index().sort_values("month"))
     mo = mo[mo["spend"] > 0]
     if len(mo) < 3:
@@ -294,8 +317,8 @@ def _rag_gauge(value: float, higher_is_better: bool, good: float | None = None,
             "verdict": verdict, "mode": mode}
 
 
-def _outcome_relabel(key: str, label: str, kpi_label: str, measured: bool,
-                     blended: bool = False) -> str:
+def _outcome_relabel(key: str, label: str, kpi_label: str,
+                     blended: bool = False, kpi_metric: str = "key_events") -> str:
     """Relabel the outcome-tier metrics with the engagement's own KPI wording, so the
     scorecard says "Application starts" / "Cost / application start" — consistent with the
     tiles and prose, and free of the hardcoded, wrong-here "(GA4)" vendor tag.
@@ -304,12 +327,10 @@ def _outcome_relabel(key: str, label: str, kpi_label: str, measured: bool,
     organic outcomes under paid spend — a different number from the tile row's
     paid-only cost. Say so in the label, or the two read as a contradiction ($504 paid
     vs $232 blended, live finding 2026-07-13)."""
-    if not measured:
-        return label
-    if key == "key_events":
+    if key == kpi_metric:
         return (f"{kpi_label.capitalize()} (all traffic)" if blended
                 else kpi_label.capitalize())
-    if key == "cost_per_key_event":
+    if key == M.KPI_COST_METRICS.get(kpi_metric):
         return (f"Cost / {_singular(kpi_label)} (blended, all traffic)" if blended
                 else f"Cost / {_singular(kpi_label)}")
     return label
@@ -317,7 +338,8 @@ def _outcome_relabel(key: str, label: str, kpi_label: str, measured: bool,
 
 def tier_scorecard(weekly: pd.DataFrame, tier: str, targets: dict | None = None,
                    kpi_label: str = "key events",
-                   config_target_keys: set | None = None) -> dict:
+                   config_target_keys: set | None = None,
+                   kpi_metric: str | None = None) -> dict:
     """Goal-gauge scorecard for one pyramid tier (the Awareness/Engagement/Action band).
 
     Returns ``{tier, label, pace[], rag[], grid[], measured, relative_bands}``:
@@ -340,15 +362,16 @@ def tier_scorecard(weekly: pd.DataFrame, tier: str, targets: dict | None = None,
 
     rag_keys = list(_TIER_RAG.get(tier, []))
     vol_keys = list(_TIER_VOLUME.get(tier, []))
-    measured = _has_measured(weekly)
-    if tier == "outcome" and not measured:     # no measured series → fall back to claimed/CPA
-        rag_keys = ["cpa" if k == "cost_per_key_event" else k for k in rag_keys]
-        vol_keys = ["conversions" if k == "key_events" else k for k in vol_keys]
+    selected = _selected_metric(weekly, kpi_metric)
+    measured = selected == "key_events"
+    if tier == "outcome":
+        rag_keys = [M.KPI_COST_METRICS[selected]]
+        vol_keys = [selected]
     # non-paid rows contribute outcomes → the national ratio blends organic outcomes
     # under paid spend; labels must say so (vs the tile row's paid-only cost)
     nonpaid = weekly[~weekly["channel"].isin(_paid_channels(weekly))]
-    blended = bool(measured and "key_events" in nonpaid.columns
-                   and float(nonpaid["key_events"].fillna(0).sum()) > 0)
+    blended = bool(selected in nonpaid.columns
+                   and float(nonpaid[selected].fillna(0).sum()) > 0)
 
     def _prov(key: str, mode: str) -> str:
         if mode != "absolute":
@@ -370,8 +393,9 @@ def tier_scorecard(weekly: pd.DataFrame, tier: str, targets: dict | None = None,
         if g is None:
             continue
         rag.append({"key": key,
-                    "label": _outcome_relabel(key, rec["label"], kpi_label, measured,
-                                              blended=blended),
+                    "label": _outcome_relabel(
+                        key, rec["label"], kpi_label,
+                        blended=blended, kpi_metric=selected),
                     "value_str": _fmt(rec["value"], rec["format"]),
                     "provenance": _prov(key, g["mode"]), **g})
 
@@ -382,8 +406,9 @@ def tier_scorecard(weekly: pd.DataFrame, tier: str, targets: dict | None = None,
         if rec is None or pd.isna(rec["value"]) or float(rec["value"]) == 0.0:
             continue                           # unpopulated column → omit, don't show "0"
         val, vstr = float(rec["value"]), _fmt(rec["value"], rec["format"])
-        rec = {**rec, "label": _outcome_relabel(key, rec["label"], kpi_label, measured,
-                                                blended=blended)}
+        rec = {**rec, "label": _outcome_relabel(
+            key, rec["label"], kpi_label,
+            blended=blended, kpi_metric=selected)}
         goal = (targets.get(key, {}) or {}).get("goal")
         if goal and goal > 0:
             scale = max(val, float(goal))
@@ -401,12 +426,14 @@ def tier_scorecard(weekly: pd.DataFrame, tier: str, targets: dict | None = None,
 
 
 # ---------------------------------------------------------------- block 1: KPI trend
-def kpi_trend_insight(weekly: pd.DataFrame, kpi_label: str = "key events") -> dict | None:
+def kpi_trend_insight(weekly: pd.DataFrame, kpi_label: str = "key events",
+                      kpi_metric: str | None = None) -> dict | None:
     """Headline outcome + trend: measured (GA4) when available, else claimed w/ label."""
-    measured = _has_measured(weekly)
-    col = "key_events" if measured else "conversions"
-    label = kpi_label if measured else "platform-claimed conversions"
-    if col not in weekly.columns or not weekly[col].notna().any():
+    col = _selected_metric(weekly, kpi_metric)
+    measured = col == "key_events"
+    label = (kpi_label if kpi_metric is not None or measured
+             else "platform-claimed conversions")
+    if not _metric_usable(weekly, col):
         return None
 
     paid = _paid_channels(weekly)
@@ -444,8 +471,8 @@ def kpi_trend_insight(weekly: pd.DataFrame, kpi_label: str = "key events") -> di
         narrative += (" _The trend excludes the flight's part-week(s) at the start/finish "
                       "(only a few days each), which would otherwise read as a false dip._")
     if not measured:
-        narrative += (" _No analytics-measured outcome series yet — these are the "
-                      "platforms' own conversion claims; treat them as directional._")
+        narrative += (f" _This primary metric is {_metric_provenance(col)}; "
+                      "treat platform-reported counts as directional._")
     return {
         "title": title, "narrative": narrative, "series": series,
         "measured": measured, "label": label, "trend_pct": pct,
@@ -490,13 +517,15 @@ def claims_vs_measured_insight(weekly: pd.DataFrame,
 
 # ------------------------------------------------ block 3: cost per outcome by channel
 def cost_per_outcome_insight(weekly: pd.DataFrame,
-                             kpi_label: str = "key events") -> dict | None:
+                             kpi_label: str = "key events",
+                             kpi_metric: str | None = None) -> dict | None:
     """Efficiency ranking: spend per measured outcome (per claimed, honestly labeled,
     when no analytics series exists)."""
-    measured = _has_measured(weekly)
-    col = "key_events" if measured else "conversions"
-    label = _singular(kpi_label) if measured else "platform-claimed conversion"
-    if col not in weekly.columns:
+    col = _selected_metric(weekly, kpi_metric)
+    measured = col == "key_events"
+    label = (_singular(kpi_label) if kpi_metric is not None or measured
+             else "platform-claimed conversion")
+    if not _metric_usable(weekly, col):
         return None
     paid = _paid_channels(weekly)
     per = (weekly[weekly["channel"].isin(paid)]
@@ -523,11 +552,8 @@ def cost_per_outcome_insight(weekly: pd.DataFrame,
         + ", ".join(f"**{channel_label(r['channel'])}** at {_money(r['cost_per'])}"
                     for _, r in per.iterrows())
         + ". "
-        + ("Costs are per analytics-measured outcome — a consistent yardstick across "
-           "platforms, though still not proof of incrementality."
-           if measured else
-           "_Costs are per platform-claimed conversion (no analytics series yet) — "
-           "platforms grade their own homework, so compare direction, not absolutes._"))
+        + (f"Costs are per {_metric_provenance(col)} {label}; this is descriptive "
+           "efficiency, not proof of incrementality."))
     return {"title": title, "narrative": narrative, "per_channel": per,
             "measured": measured, "outcome_label": label}
 
@@ -600,15 +626,17 @@ def pacing_insight(weekly: pd.DataFrame, budget: dict | None = None) -> dict | N
 
 
 # ---------------------------------------------------------------- topline summary
-def topline_summary(weekly: pd.DataFrame, kpi_label: str = "key events") -> str:
+def topline_summary(weekly: pd.DataFrame, kpi_label: str = "key events",
+                    kpi_metric: str | None = None) -> str:
     """1–3 sentence leadership abstract: spend, outcome trend, top efficiency gap.
 
     Always returns a non-empty string. Degrades to claimed conversions (honestly
     labeled) when no analytics-measured series exists.
     """
-    measured = _has_measured(weekly)
-    col = "key_events" if measured else "conversions"
-    label = kpi_label if measured else "platform-claimed conversions"
+    col = _selected_metric(weekly, kpi_metric)
+    measured = col == "key_events"
+    label = (kpi_label if kpi_metric is not None or measured
+             else "platform-claimed conversions")
 
     paid_channels = _paid_channels(weekly)
     paid = weekly[weekly["channel"].isin(paid_channels)]
@@ -629,7 +657,7 @@ def topline_summary(weekly: pd.DataFrame, kpi_label: str = "key events") -> str:
           + ".")
 
     s2 = ""
-    eff = cost_per_outcome_insight(weekly, kpi_label)
+    eff = cost_per_outcome_insight(weekly, kpi_label, kpi_metric=col)
     if eff and len(eff["per_channel"]) >= 2:
         cheap, dear = eff["per_channel"].iloc[0], eff["per_channel"].iloc[-1]
         s2 = (f" **{channel_label(cheap['channel'])}** leads on efficiency at "
@@ -638,7 +666,8 @@ def topline_summary(weekly: pd.DataFrame, kpi_label: str = "key events") -> str:
               f"**{_money(dear['cost_per'])}**.")
 
     s3 = ""
-    cv = claims_vs_measured_insight(weekly, kpi_label)   # same ratio as the block below
+    cv = (claims_vs_measured_insight(weekly, kpi_label)
+          if col == "key_events" else None)
     if cv:
         s3 = (f" The platforms claim **{cv['overall_ratio']:.1f}×** more conversions "
               f"than analytics can verify — the **{kpi_label}** figures are "

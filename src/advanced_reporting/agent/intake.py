@@ -25,17 +25,22 @@ FUNNEL_CANDIDATES = ("impressions", "clicks", "sessions", "engaged_sessions",
                      "page_views", "video_views", "conversions", "key_events")
 
 # Registry key of the cost-per-primary-outcome metric, per plumbed outcome.
-COST_PER_KEY = {"key_events": "cost_per_key_event", "conversions": "cpa"}
+COST_PER_KEY = M.KPI_COST_METRICS
 
 
 def outcome_coverage(weekly: pd.DataFrame) -> dict:
-    """Per plumbed outcome column: presence, provenance kind, and week coverage."""
+    """Per selectable KPI: positive-value usability, provenance, and coverage."""
     total = int(weekly["date"].nunique()) if len(weekly) else 0
     out = {}
-    for col, kind in (("key_events", "measured"),
-                      ("conversions", "platform-claimed")):
-        present = col in weekly.columns and weekly[col].notna().any()
-        weeks = (int(weekly.loc[weekly[col].notna(), "date"].nunique())
+    for col in PLUMBED_KPI_METRICS:
+        kind = ("measured" if col == "key_events"
+                else ("platform-claimed" if col == "conversions"
+                      else "platform-reported"))
+        values = (pd.to_numeric(weekly[col], errors="coerce")
+                  if col in weekly.columns else pd.Series(dtype=float))
+        usable = values.notna() & (values > 0)
+        present = bool(usable.any())
+        weeks = (int(weekly.loc[usable, "date"].nunique())
                  if present else 0)
         out[col] = {"present": present, "kind": kind,
                     "weeks_with_data": weeks, "weeks_total": total}
@@ -44,8 +49,8 @@ def outcome_coverage(weekly: pd.DataFrame) -> dict:
 
 def funnel_candidates(weekly: pd.DataFrame) -> list[str]:
     """Backed base columns in tier order — the only steps the form offers."""
-    return [c for c in FUNNEL_CANDIDATES
-            if c in weekly.columns and weekly[c].notna().any()]
+    return [c for c in FUNNEL_CANDIDATES if c in weekly.columns
+            and float(pd.to_numeric(weekly[c], errors="coerce").fillna(0).sum()) > 0]
 
 
 def intake_facts(root: Path | None = None, weekly: pd.DataFrame | None = None,
@@ -73,7 +78,8 @@ def propose_framing(weekly: pd.DataFrame, facts: dict | None = None) -> dict:
     backed candidates in tier order. No target or naming proposals — business
     judgments are asked, never guessed."""
     cov = (facts or {}).get("outcome_coverage") or outcome_coverage(weekly)
-    metric = "key_events" if cov["key_events"]["present"] else "conversions"
+    metric = next((m for m in PLUMBED_KPI_METRICS
+                   if (cov.get(m) or {}).get("present")), "conversions")
     reg = {m["key"]: m for m in M.load_metric_registry()}
     label = str((reg.get(metric) or {}).get("label", metric.replace("_", " ")))
     return {"kpi_metric": metric, "kpi_label": label.lower(),
@@ -87,9 +93,11 @@ def proposal_sentence(proposal: dict, cov: dict) -> str:
     c = cov.get(m) or {}
     bits = [f"**Suggested primary outcome: `{m}`** — {c.get('kind', '?')}, data in "
             f"{c.get('weeks_with_data', 0)}/{c.get('weeks_total', 0)} weeks."]
-    alt = "conversions" if m == "key_events" else "key_events"
-    if (cov.get(alt) or {}).get("present"):
-        bits.append(f"Alternative: `{alt}` ({cov[alt]['kind']}).")
+    alternatives = [k for k, v in cov.items()
+                    if k != m and v.get("present")]
+    if alternatives:
+        bits.append("Other available metrics: "
+                    + ", ".join(f"`{a}`" for a in alternatives) + ".")
     if proposal.get("funnel_steps"):
         bits.append("Suggested funnel: "
                     + " → ".join(proposal["funnel_steps"])

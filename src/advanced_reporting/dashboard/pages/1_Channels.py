@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from advanced_reporting.agent import load_active_spec  # noqa: E402
 from advanced_reporting.dashboard import drilldown, filters, insights, theme  # noqa: E402
 from advanced_reporting.reporting.framing import guard_stages, resolve_framing  # noqa: E402
+from advanced_reporting.reporting import objectives as O  # noqa: E402
 from advanced_reporting.utils import load_config  # noqa: E402
 
 st.set_page_config(page_title="Advanced Reporting — Channels", layout="wide")
@@ -51,11 +52,12 @@ hist = _load(str(history_f), history_f.stat().st_mtime)
 # what's actually measured (stale-engagement config never frames this page).
 _res = resolve_framing(weekly, ROOT, cfg=_cfg, spec=_spec)
 KPI = _res.kpi_label
+KPI_METRIC = _res.kpi_metric
 _KPIS = KPI[:-1] if KPI.endswith("s") else KPI          # singular ("application start")
 theme.intake_banner(_res)
 st.caption(f"Trends, efficiency and the campaign → audience → creative breakdown. "
-           f"**{KPI.capitalize()}** are analytics-measured at campaign grain; everything "
-           "below that is **platform-claimed**.")
+           "Campaign objectives and their confirmed primary metrics are applied "
+           "to the portfolio and campaign summaries below.")
 
 _dr, _chsel = filters.sidebar_filters(
     weekly["channel"].unique(),
@@ -67,10 +69,22 @@ if weekly.empty:
     st.info("No rows for the current filter — widen the date range or channel selection.")
     st.stop()
 
+_campaign_data = O.campaign_weekly(hist)
+_campaign_assignments = O.campaign_objective_table(
+    _campaign_data, overrides=_res.campaign_objectives)
+_objective_metrics = O.resolve_objective_metrics(
+    _campaign_data, _campaign_assignments, configured=_res.objective_metrics)
+_portfolio = O.portfolio_summary(
+    _campaign_data, _campaign_assignments, _objective_metrics)
+if len(_portfolio) == 1:
+    KPI_METRIC = _portfolio[0]["metric"]
+    KPI = _portfolio[0]["metric_label"].lower()
+    _KPIS = KPI[:-1] if KPI.endswith("s") else KPI
+
 # --- metric tile row ----------------------------------------------------------------
-_measured = "key_events" in weekly.columns and weekly["key_events"].notna().any()
-_out_col = "key_events" if _measured else "conversions"
-_out_label = KPI.capitalize() if _measured else "Claimed conv."
+_measured = KPI_METRIC == "key_events"
+_out_col = KPI_METRIC
+_out_label = KPI.capitalize()
 # non-paid rows contribute outcomes here (unlike the Exec hero, which is paid-only) —
 # say so, or the two pages read as contradicting totals (74k paid vs 162k all-traffic)
 _nonpaid_out = weekly[~weekly["channel"].isin(insights._paid_channels(weekly))]
@@ -96,8 +110,45 @@ with _tcols[1]:
 with _tcols[2]:
     theme.metric_card("Clicks", _compact(weekly["clicks"].sum()))
 with _tcols[3]:
-    theme.metric_card(_out_label, f"{float(weekly[_out_col].sum()):,.0f}")
+    if len(_portfolio) > 1:
+        theme.metric_card("Campaign objectives", f"{len(_portfolio)}")
+    else:
+        theme.metric_card(_out_label, f"{float(weekly[_out_col].sum()):,.0f}")
 st.divider()
+
+if len(_portfolio) > 1:
+    theme.action_title(
+        "Campaign performance is grouped by objective",
+        "Each row uses the primary metric confirmed for that campaign’s objective; "
+        "unlike outcomes are never combined.")
+    _portfolio_rows = []
+    for _section in _portfolio:
+        _per = _section["per_campaign"]
+        for _, _row in _per.iterrows():
+            _portfolio_rows.append({
+                "channel": _row["channel"],
+                "campaign": _row["campaign"],
+                "objective": _section["label"],
+                "primary_metric": _section["metric_label"],
+                "spend": _row["spend"],
+                "primary_value": _row["value"],
+                "cost_per": _row["cost_per"],
+            })
+    st.dataframe(
+        pd.DataFrame(_portfolio_rows),
+        hide_index=True, use_container_width=True,
+        column_config={
+            "channel": "Channel",
+            "campaign": "Campaign",
+            "objective": "Objective",
+            "primary_metric": "Primary metric",
+            "spend": st.column_config.NumberColumn("Spend", format="$%,.0f"),
+            "primary_value": st.column_config.NumberColumn(
+                "Primary metric value", format="%,.0f"),
+            "cost_per": st.column_config.NumberColumn(
+                "Cost / primary metric", format="$%,.2f"),
+        })
+    st.divider()
 
 # --- efficiency at a glance (reach-tier gauges for the current selection) ------------
 _sc = insights.tier_scorecard(weekly, "reach", targets=_rep.get("targets") or {},
@@ -164,7 +215,8 @@ theme.combo(mo["month"], mo["spend"], mo["cpc"], bar_name="Spend", line_name="CP
             bar_fmt="currency", line_fmt="$,.2f", y2_title="CPC", height=320)
 
 # --- efficiency view (paired bars: rank on the left, spend context on the right) ------
-eff = insights.cost_per_outcome_insight(weekly, KPI)
+eff = insights.cost_per_outcome_insight(
+    weekly, KPI, kpi_metric=KPI_METRIC)
 if eff:
     theme.action_title(eff["title"])
     per = eff["per_channel"].sort_values("cost_per")     # cheapest first, both panels

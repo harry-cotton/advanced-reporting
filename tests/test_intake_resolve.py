@@ -92,6 +92,18 @@ def test_unplumbed_kpi_metric_is_ignored_with_note():
     assert any("plumbed" in m.problem for m in r.mismatches)
 
 
+def test_additional_primary_metric_resolves_and_zero_value_is_rejected():
+    r = resolve(_weekly(), cfg={},
+                engagement={"framing": {"kpi_metric": "clicks",
+                                        "kpi_label": "site visits"}})
+    assert r.kpi_metric == "clicks"
+    assert r.kpi_label == "site visits"
+    dead = resolve(_weekly().assign(clicks=0.0), cfg={},
+                   engagement={"framing": {"kpi_metric": "clicks"}})
+    assert dead.status == "invalid"
+    assert dead.kpi_metric != "clicks"
+
+
 def test_confirmed_funnel_drops_vanished_step_and_goes_invalid():
     eng = {"framing": {"funnel_steps": ["impressions", "clicks", "sessions",
                                         "key_events"]}}
@@ -151,6 +163,25 @@ def test_engagement_roundtrip_and_meta_stamp(tmp_path):
     assert eng["meta"]["source"] == "intake_form"
     assert eng["meta"]["confirmed_at"]                  # stamped
     assert "confirmed_against_data_hash" in eng["meta"]  # provenance (None: no data)
+
+
+def test_campaign_objective_framing_roundtrips(tmp_path):
+    framing = {
+        "kpi_metric": "conversions",
+        "campaign_objectives": {
+            "meta::Brand Push": "awareness",
+            "meta::Traffic Push": "engagement",
+        },
+        "objective_metrics": {
+            "awareness": "impressions",
+            "engagement": "page_views",
+        },
+    }
+    write_engagement(tmp_path, framing)
+    eng, note = load_engagement(tmp_path)
+    assert note is None
+    assert eng["framing"]["campaign_objectives"]["meta::Brand Push"] == "awareness"
+    assert eng["framing"]["objective_metrics"]["engagement"] == "page_views"
 
 
 def test_engagement_tolerant_read(tmp_path):
