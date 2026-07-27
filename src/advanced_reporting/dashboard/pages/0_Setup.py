@@ -21,6 +21,7 @@ from advanced_reporting.agent import load_active_spec  # noqa: E402
 from advanced_reporting.dashboard import insights, theme  # noqa: E402
 from advanced_reporting.reporting.framing import (resolve_framing,  # noqa: E402
                                                   write_engagement)
+from advanced_reporting.reporting import objectives as O  # noqa: E402
 from advanced_reporting.utils import load_config, load_pipeline_stages  # noqa: E402
 
 st.set_page_config(page_title="Advanced Reporting — Setup", layout="wide")
@@ -33,6 +34,7 @@ st.caption("Confirm how this engagement's report is framed. The form only offers
            "`config/engagement.yaml` and survive data refreshes.")
 
 metrics_f = ROOT / "data" / "processed" / "channel_weekly_metrics.csv"
+history_f = ROOT / "data" / "processed" / "history.parquet"
 if not metrics_f.exists():
     st.warning("No processed data yet — run `python scripts/run_pipeline.py` first. "
                "Intake proposes from the actual data, so there is nothing to "
@@ -51,6 +53,18 @@ spec, _spec_note = load_active_spec(ROOT)
 stages = load_pipeline_stages(cfg, ROOT)
 res = resolve_framing(weekly, ROOT, cfg=cfg, spec=spec, stages=stages)
 theme.intake_banner(res)
+
+
+@st.cache_data
+def _load_history(path: str, mtime: float) -> pd.DataFrame:
+    return pd.read_parquet(path)
+
+
+campaign_data = (O.campaign_weekly(
+    _load_history(str(history_f), history_f.stat().st_mtime))
+    if history_f.exists() else pd.DataFrame())
+campaign_assignments = O.campaign_objective_table(
+    campaign_data, overrides=res.campaign_objectives)
 
 # --- status line -------------------------------------------------------------------
 eng_meta = {}
@@ -105,7 +119,7 @@ for col, c in cov.items():
                           f"{c['weeks_with_data']}/{c['weeks_total']} weeks")
     else:
         _out_lines.append(f"- `{col}` — not present in this data")
-st.markdown("**Outcome-like columns**\n" + "\n".join(_out_lines))
+st.markdown("**Available primary metrics**\n" + "\n".join(_out_lines))
 st.markdown("**Funnel-candidate columns (tier order):** "
             + (" → ".join(f"`{c}`" for c in facts.get("funnel_candidates", []))
                or "_none beyond spend/impressions_"))
@@ -137,8 +151,8 @@ def _prefill(field, fallback):
 _options = [m for m in intake.PLUMBED_KPI_METRICS
             if (cov.get(m) or {}).get("present")]
 if not _options:
-    st.error("No outcome-like column (`key_events` / `conversions`) has data — "
-             "there is nothing to frame a report around. Check ingestion.")
+    st.error("No supported primary metric has a positive value — there is nothing "
+             "to frame a report around. Check ingestion.")
     st.stop()
 
 _cur_metric = _prefill("kpi_metric", proposal["kpi_metric"])
@@ -146,8 +160,50 @@ _cur_label = _prefill("kpi_label", _label_suggestion or proposal["kpi_label"])
 _cur_steps = _prefill("funnel_steps", proposal["funnel_steps"])
 _cur_cost_band = res.targets.get(intake.COST_PER_KEY.get(_cur_metric, ""), {})
 _cur_goal = (res.targets.get(_cur_metric) or {}).get("goal")
+_edited_campaigns = campaign_assignments
+_objective_metric_widgets: dict[str, str] = {}
 
 with st.form("intake_form"):
+    if not campaign_assignments.empty:
+        st.markdown("### Campaign objectives")
+        st.caption(
+            "The tool proposes an objective from each campaign name. Confirm or "
+            "change it here; mixed-objective reporting keeps unlike outcomes in "
+            "separate sections.")
+        _editor_cols = ["campaign_key", "channel", "campaign", "objective", "source"]
+        _edited_campaigns = st.data_editor(
+            campaign_assignments[_editor_cols],
+            hide_index=True, use_container_width=True,
+            disabled=["campaign_key", "channel", "campaign", "source"],
+            column_config={
+                "campaign_key": None,
+                "channel": "Channel",
+                "campaign": "Campaign",
+                "objective": st.column_config.SelectboxColumn(
+                    "Objective", options=list(O.OBJECTIVES), required=True),
+                "source": "Initial classification",
+            },
+            key="campaign_objective_editor")
+
+        st.markdown("**Primary metric by objective**")
+        _preview = O.attach_objectives(campaign_data, _edited_campaigns)
+        _metric_cols = st.columns(3)
+        for _i, _objective in enumerate(O.OBJECTIVES):
+            _subset = _preview[_preview["objective"] == _objective]
+            _eligible = O.eligible_metrics(_subset, _objective)
+            if not _eligible:
+                continue
+            _configured = res.objective_metrics.get(_objective)
+            _default = (_configured if _configured in _eligible else _eligible[0])
+            with _metric_cols[_i]:
+                _objective_metric_widgets[_objective] = st.selectbox(
+                    O.OBJECTIVE_LABELS[_objective],
+                    _eligible,
+                    index=_eligible.index(_default),
+                    format_func=O.metric_label,
+                    key=f"objective_metric_{_objective}")
+        st.divider()
+
     metric = st.radio(
         "1 · Primary outcome — which number is this campaign judged on?",
         _options,
@@ -211,6 +267,14 @@ if submitted:
     if b_total > 0:
         framing["budget"] = {"total": b_total,
                              **({"flight_weeks": b_weeks} if b_weeks > 0 else {})}
+    if not campaign_assignments.empty:
+        framing["campaign_objectives"] = {
+            str(r["campaign_key"]): O.normalize_objective(r["objective"])
+            for _, r in _edited_campaigns.iterrows()}
+        framing["objective_metrics"] = dict(_objective_metric_widgets)
+    elif res.campaign_objectives:
+        framing["campaign_objectives"] = dict(res.campaign_objectives)
+        framing["objective_metrics"] = dict(res.objective_metrics)
     path = write_engagement(ROOT, framing)
     st.success(f"Framing confirmed → `{path.relative_to(ROOT)}`. Every page now "
                "reads it; explicit `config.yaml` keys still override.")

@@ -42,6 +42,12 @@ metrics:
     formula: spend / impressions * 1000
     format: currency
     higher_is_better: false
+  - key: cost_per_impression
+    label: Cost / impression
+    tier: reach
+    formula: spend / impressions
+    format: currency
+    higher_is_better: false
   - key: cpc
     label: CPC
     tier: reach
@@ -74,6 +80,12 @@ metrics:
     formula: video_views
     format: count
     higher_is_better: true
+  - key: cost_per_video_view
+    label: Cost / video view
+    tier: intent
+    formula: spend / video_views
+    format: currency
+    higher_is_better: false
   - key: vtr
     label: Video view rate
     tier: intent
@@ -86,6 +98,18 @@ metrics:
     formula: engaged_sessions
     format: count
     higher_is_better: true
+  - key: page_views
+    label: Landing page views
+    tier: intent
+    formula: page_views
+    format: count
+    higher_is_better: true
+  - key: cost_per_page_view
+    label: Cost / landing page view
+    tier: intent
+    formula: spend / page_views
+    format: currency
+    higher_is_better: false
   - key: cost_per_session
     label: Cost / session
     tier: intent

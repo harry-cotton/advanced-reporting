@@ -71,6 +71,9 @@ store the pipeline reads from, so history grows over time. A second, forward pat
    commentary when hash-current; NO model calls at build time; `scripts/build_report.py`);
    `metrics.py` (tiered **KPI-pyramid** taxonomy — reach/intent/outcome — from `config/metrics.yaml`,
    campaign-goal tagging from `config/campaign_goals.yaml`, plus funnel + value-format helpers);
+   `objectives.py` (**descriptive campaign-objective reporting** — aggregates durable history to
+   campaign-weekly rows, resolves awareness/engagement/conversion assignments and positive primary
+   metrics, and emits separate portfolio sections; deliberately does not touch MMM);
    `lens.py` (**free-text report lens**: NL intent → `ReportSpec` → deterministic metrics + a
    tailored narrative; deterministic keyword parser is the default, guarded LLM path optional);
    `framing.py` (**intake/framing resolver** — `resolve_framing()`: per-field cascade
@@ -87,7 +90,8 @@ store the pipeline reads from, so history grows over time. A second, forward pat
    serif action titles; the claims-vs-measured honesty visual). Sub-pages (filename-order
    nav, so Setup is first): `0_Setup` (**intake** — the agent proposes a framing from the
    LOADED data, the human confirms → `config/engagement.yaml`; the form offers only
-   data-backed options, optional LLM narration is display-only), `1_Channels`
+   data-backed options, including campaign-objective classification + a primary metric per
+   objective; optional LLM narration is display-only), `1_Channels`
    (trends, efficiency scatter, nested channel→campaign→audience→creative table),
    `2_Audiences` (cost-per-claimed rankings — everything below campaign grain is labeled
    platform-claimed; unparsed-name callout), `3_Data_Quality`, `4_Explore` (KPI pyramid +
@@ -181,7 +185,9 @@ holds the granular media data.
   `data` (source, geos, start/end window), `modeling`, `quality` (`spike_factor`, `fill_freq`),
   `reporting`. `config/engagement.yaml` (gitignored) is the per-engagement **confirmed framing**
   — provenance-stamped, written only by the dashboard Setup page (explicit `config.yaml` keys
-  remain the escape hatch and outrank it). Committed structural config (no secrets/data): `config/mappings.yaml` (channel
+  remain the escape hatch and outrank it). It also stores `campaign_objectives` keyed by
+  `channel::campaign` and `objective_metrics`; mixed-objective Overview/Channels views never
+  combine unlike result volumes. Committed structural config (no secrets/data): `config/mappings.yaml` (channel
   aliases + per-source column maps), `config/metrics.yaml` (the metric taxonomy),
   `config/campaign_goals.yaml` (goal tagging + goal→tier map), and `config/planner_rails.yaml`
   (planner hard constraints: allowed platforms, audience library, budget/cap rules, naming vocab).

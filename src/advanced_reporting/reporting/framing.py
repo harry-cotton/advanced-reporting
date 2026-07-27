@@ -37,11 +37,9 @@ DEFAULT_KPI_LABEL = "key events"
 
 # Durable per-engagement framing, written only by the Setup page (gitignored).
 ENGAGEMENT_PATH = Path("config/engagement.yaml")
-# v1: insights.py hardcodes the measured/claimed pair (col = key_events if measured
-# else conversions), so only these two metric identities are plumbed end-to-end. The
-# resolver validates/stores kpi_metric; chart column selection still follows
-# _has_measured until insights grows a metric parameter.
-PLUMBED_KPI_METRICS = ("key_events", "conversions")
+# Kept under the original public name for compatibility. These are now carried
+# end-to-end through every report surface.
+PLUMBED_KPI_METRICS = M.KPI_METRICS
 INTAKE_MODES = ("lenient", "strict")
 # lenient: guard-passing hand-edited config.yaml framing counts as confirmed (the
 # escape hatch, and zero friction for existing installs). strict: only an
@@ -52,7 +50,8 @@ DEFAULT_INTAKE_MODE = "lenient"
 HIDDEN_WHEN_UNCONFIRMED = frozenset({"pacing", "recruiting_pipeline"})
 
 _FRAMING_KEYS = ("kpi_metric", "kpi_label", "funnel_steps", "targets",
-                 "client_name", "campaign_name", "budget")
+                 "client_name", "campaign_name", "budget",
+                 "campaign_objectives", "objective_metrics")
 _LAYER_PREFIX = {"config": "reporting", "engagement": "engagement",
                  "report_spec": "report_spec"}
 
@@ -201,6 +200,8 @@ class ResolvedFraming:
     client_name: str | None
     campaign_name: str | None
     budget: dict | None
+    campaign_objectives: dict[str, str]
+    objective_metrics: dict[str, str]
     status: str                      # "confirmed" | "unconfirmed" | "invalid"
     mode: str                        # "lenient" | "strict"
     sources: dict[str, str]          # per field: config|engagement|spec|default
@@ -227,7 +228,22 @@ class UnconfirmedFramingError(FramingError):
 
 
 def _col_backed(df: pd.DataFrame, col: str) -> bool:
-    return col in df.columns and df[col].notna().any()
+    """A KPI is backed only when it contains a positive usable value."""
+    if col not in df.columns:
+        return False
+    values = pd.to_numeric(df[col], errors="coerce")
+    return values.notna().any() and float(values.fillna(0).sum()) > 0
+
+
+def _default_kpi_metric(weekly: pd.DataFrame) -> str:
+    return next((m for m in PLUMBED_KPI_METRICS if _col_backed(weekly, m)),
+                "conversions")
+
+
+def _default_kpi_label(metric: str) -> str:
+    reg = {m["key"]: m for m in M.load_metric_registry()}
+    return str((reg.get(metric) or {}).get(
+        "label", metric.replace("_", " "))).lower()
 
 
 def _nat_metrics(weekly: pd.DataFrame) -> dict | None:
@@ -277,8 +293,6 @@ def resolve(weekly: pd.DataFrame, *, cfg: dict | None = None,
         mode = DEFAULT_INTAKE_MODE
     mismatches: list[Mismatch] = []
     sources: dict[str, str] = {}
-    measured = insights._has_measured(weekly)
-
     def _present(v) -> bool:
         return v not in (None, "", {}, [])
 
@@ -303,8 +317,7 @@ def resolve(weekly: pd.DataFrame, *, cfg: dict | None = None,
         v = str(val).strip()
         if v not in PLUMBED_KPI_METRICS:
             mismatches.append(Mismatch(
-                src, v, "not a plumbed metric key (v1 supports key_events / "
-                "conversions)", "ignored"))
+                src, v, "not a plumbed primary KPI metric", "ignored"))
             continue
         if not _col_backed(weekly, v):
             mismatches.append(Mismatch(
@@ -314,7 +327,7 @@ def resolve(weekly: pd.DataFrame, *, cfg: dict | None = None,
         kpi_metric, sources["kpi_metric"] = v, layer
         break
     if kpi_metric is None:
-        kpi_metric = "key_events" if measured else "conversions"
+        kpi_metric = _default_kpi_metric(weekly)
         sources["kpi_metric"] = "default"
 
     # --- kpi_label --------------------------------------------------------------
@@ -331,13 +344,6 @@ def resolve(weekly: pd.DataFrame, *, cfg: dict | None = None,
             break
         lm = str(layer_metric.get(layer) or "").strip()
         claimed = lm if lm in PLUMBED_KPI_METRICS else "key_events"
-        if claimed == "key_events" and not measured:
-            mismatches.append(Mismatch(
-                src, label,
-                "no analytics-measured outcome series (key_events) exists in the "
-                "loaded data",
-                "label dropped; surfaces fall back to platform-claimed conversions"))
-            continue
         if not _col_backed(weekly, claimed):
             mismatches.append(Mismatch(
                 src, label, f"labels '{claimed}', which has no data in the loaded "
@@ -346,7 +352,7 @@ def resolve(weekly: pd.DataFrame, *, cfg: dict | None = None,
         kpi_label, sources["kpi_label"] = label, layer
         break
     if kpi_label is None:
-        kpi_label, sources["kpi_label"] = DEFAULT_KPI_LABEL, "default"
+        kpi_label, sources["kpi_label"] = _default_kpi_label(kpi_metric), "default"
 
     # --- targets (merged per key across participating layers) -------------------
     merged: dict = {}
@@ -438,6 +444,32 @@ def resolve(weekly: pd.DataFrame, *, cfg: dict | None = None,
     if budget is None:
         sources.setdefault("budget", "default")
 
+    # --- campaign portfolio framing (descriptive reporting only) -----------------
+    from .objectives import OBJECTIVES, normalize_objective
+    campaign_objectives: dict[str, str] = {}
+    objective_metrics: dict[str, str] = {}
+    for fieldname, target in (("campaign_objectives", campaign_objectives),
+                              ("objective_metrics", objective_metrics)):
+        for layer, src, val in _layers(fieldname):
+            if not isinstance(val, dict):
+                mismatches.append(Mismatch(
+                    src, str(val), "not a mapping", "ignored"))
+                continue
+            if fieldname == "campaign_objectives":
+                target.update({
+                    str(k): normalize_objective(str(v))
+                    for k, v in val.items() if str(k).strip()})
+            else:
+                for objective, metric in val.items():
+                    objective = normalize_objective(str(objective))
+                    metric = str(metric).strip()
+                    if objective in OBJECTIVES and metric in PLUMBED_KPI_METRICS:
+                        target[objective] = metric
+            sources[fieldname] = layer
+            break
+        else:
+            sources[fieldname] = "default"
+
     # --- stages + status + neutralization ---------------------------------------
     out_stages, stage_mm = guard_stages(weekly, stages)
     if stage_mm is not None:
@@ -457,7 +489,9 @@ def resolve(weekly: pd.DataFrame, *, cfg: dict | None = None,
     return ResolvedFraming(
         kpi_metric=kpi_metric, kpi_label=kpi_label, targets=targets,
         stages=out_stages, funnel_steps=funnel_steps, client_name=client_name,
-        campaign_name=campaign_name, budget=budget, status=status, mode=mode,
+        campaign_name=campaign_name, budget=budget,
+        campaign_objectives=campaign_objectives,
+        objective_metrics=objective_metrics, status=status, mode=mode,
         sources=sources, client_target_keys=client_target_keys,
         hidden_blocks=hidden, mismatches=mismatches)
 
@@ -476,8 +510,7 @@ def _normalize_framing(raw: dict) -> tuple[dict, list[str]]:
         out[k] = v
     km = out.get("kpi_metric")
     if km is not None and str(km).strip() not in PLUMBED_KPI_METRICS:
-        notes.append(f"kpi_metric '{km}' not supported (v1: key_events/conversions)"
-                     " — unset")
+        notes.append(f"kpi_metric '{km}' not supported — unset")
         out.pop("kpi_metric")
     if "funnel_steps" in out and not isinstance(out["funnel_steps"], (list, tuple)):
         notes.append("funnel_steps is not a list — unset")
@@ -502,6 +535,33 @@ def _normalize_framing(raw: dict) -> tuple[dict, list[str]]:
         except (TypeError, KeyError, ValueError):
             notes.append("budget is not a valid {total, flight_weeks} plan — unset")
             out.pop("budget")
+    if "campaign_objectives" in out:
+        from .objectives import normalize_objective
+        raw_map = out["campaign_objectives"]
+        if isinstance(raw_map, dict):
+            out["campaign_objectives"] = {
+                str(k): normalize_objective(str(v))
+                for k, v in raw_map.items() if str(k).strip()}
+        else:
+            notes.append("campaign_objectives is not a mapping — unset")
+            out.pop("campaign_objectives")
+    if "objective_metrics" in out:
+        from .objectives import OBJECTIVES, normalize_objective
+        raw_map = out["objective_metrics"]
+        if isinstance(raw_map, dict):
+            clean_metrics = {}
+            for objective, metric in raw_map.items():
+                objective = normalize_objective(str(objective))
+                metric = str(metric).strip()
+                if objective in OBJECTIVES and metric in PLUMBED_KPI_METRICS:
+                    clean_metrics[objective] = metric
+                else:
+                    notes.append(
+                        f"objective metric '{objective}: {metric}' ignored")
+            out["objective_metrics"] = clean_metrics
+        else:
+            notes.append("objective_metrics is not a mapping — unset")
+            out.pop("objective_metrics")
     for k in ("kpi_label", "client_name", "campaign_name"):
         if k in out:
             out[k] = str(out[k]).strip()

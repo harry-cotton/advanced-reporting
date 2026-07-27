@@ -32,6 +32,23 @@ def test_proposal_prefers_measured_over_claimed():
     assert p2["kpi_metric"] == "conversions"
 
 
+def test_zero_value_metric_is_not_offered_or_proposed():
+    wk = _weekly().assign(key_events=0.0)
+    cov = intake.outcome_coverage(wk)
+    assert cov["key_events"]["present"] is False
+    assert intake.propose_framing(wk, {"outcome_coverage": cov})["kpi_metric"] == \
+        "conversions"
+
+
+def test_additional_positive_metrics_are_available_as_primary_kpis():
+    wk = _weekly().assign(video_views=[1000.0, 1200.0],
+                          page_views=[700.0, 800.0])
+    cov = intake.outcome_coverage(wk)
+    for metric in ("clicks", "impressions", "video_views", "page_views",
+                   "sessions"):
+        assert cov[metric]["present"] is True
+
+
 def test_funnel_candidates_are_backed_columns_in_tier_order():
     steps = intake.funnel_candidates(_weekly())
     assert steps == ["impressions", "clicks", "sessions", "conversions",

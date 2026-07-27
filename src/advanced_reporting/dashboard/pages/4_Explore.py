@@ -72,6 +72,7 @@ _spec, _ = load_active_spec(ROOT)
 # pre-existing "no spec benchmarks here" semantics via client_target_keys).
 _res = resolve_framing(m, ROOT, spec=_spec)
 kpi_label = _res.kpi_label
+kpi_metric = _res.kpi_metric
 _targets = {k: v for k, v in _res.targets.items()
             if k in _res.client_target_keys}
 theme.intake_banner(_res)
@@ -108,7 +109,7 @@ if f.empty:
 # --- headline tiles: the same KPI-driven, honest tiles as the Overview (spend, outcome,
 # cost/outcome, claim ratio) — never the goal-blind "$0 revenue / 0.00x ROAS" row, which
 # reads as "the campaign returned nothing" on an engagement with no revenue tracking.
-_tiles = insights.headline_tiles(f, kpi_label)
+_tiles = insights.headline_tiles(f, kpi_label, kpi_metric=kpi_metric)
 _tcols = st.columns(len(_tiles))
 for _col, _t in zip(_tcols, _tiles):
     with _col:
@@ -135,7 +136,8 @@ TIER_TITLE = {"outcome": "Outcome / action", "intent": "Intent / engagement",
 _any_relative = False
 for tier in ["outcome", "intent", "reach"]:
     sc = insights.tier_scorecard(f, tier, targets=_targets, kpi_label=kpi_label,
-                                 config_target_keys=set(_targets))
+                                 config_target_keys=set(_targets),
+                                 kpi_metric=kpi_metric)
     star = " ⭐ primary" if tier == primary else ""
     theme.action_title(f"{TIER_TITLE.get(tier, tier)}{star}")
     if not sc["pace"] and not sc["rag"] and len(sc["grid"]) <= 1:

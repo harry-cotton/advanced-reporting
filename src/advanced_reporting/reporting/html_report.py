@@ -362,18 +362,21 @@ def _scorecard_html(sc: dict) -> str:
 
 
 # ---------------------------------------------------------------- channel table + next steps
-def _channel_summary_html(weekly: pd.DataFrame, kpi_label: str) -> str:
+def _channel_summary_html(weekly: pd.DataFrame, kpi_label: str,
+                          kpi_metric: str | None = None) -> str:
     """One row per channel: spend, outcome, cost/outcome, claimed, claim ratio — the
     forwardable artifact a client sends to finance. Built from the same insight payloads."""
-    cp = insights.cost_per_outcome_insight(weekly, kpi_label)
+    ocol = insights._selected_metric(weekly, kpi_metric)
+    cp = insights.cost_per_outcome_insight(
+        weekly, kpi_label, kpi_metric=ocol)
     if not cp:
         return ""
-    measured = insights._has_measured(weekly)
-    ocol = "key_events" if measured else "conversions"
-    olabel = kpi_label.capitalize() if measured else "Claimed conv."
+    measured = ocol == "key_events"
+    olabel = kpi_label.capitalize()
     per = cp["per_channel"].copy()
     ratios = {}
-    cv = insights.claims_vs_measured_insight(weekly, kpi_label)
+    cv = (insights.claims_vs_measured_insight(weekly, kpi_label)
+          if measured else None)
     if cv is not None:
         for _, r in cv["per_channel"].iterrows():
             ratios[r["channel"]] = (float(r["claimed"]), float(r["ratio"]))
@@ -454,6 +457,7 @@ def build_report(root: Path | None = None, audience: str | None = None,
     if not draft:
         require_clean(res, "the client report")
     kpi_label = res.kpi_label
+    kpi_metric = res.kpi_metric
     targets = res.targets
     stages = res.stages
     tier = spec.get("primary_tier") or (
@@ -465,7 +469,8 @@ def build_report(root: Path | None = None, audience: str | None = None,
 
     # --- blocks in spec order (same catalog as the dashboard) ---------------------
     def _b_kpi_trend() -> str:
-        b = insights.kpi_trend_insight(weekly, kpi_label)
+        b = insights.kpi_trend_insight(
+            weekly, kpi_label, kpi_metric=kpi_metric)
         if not b:
             return ""
         return _section(b["title"], _chart_trend(b["series"])
@@ -479,7 +484,8 @@ def build_report(root: Path | None = None, audience: str | None = None,
                         + _md_to_html(b["narrative"]))
 
     def _b_costper() -> str:
-        b = insights.cost_per_outcome_insight(weekly, kpi_label)
+        b = insights.cost_per_outcome_insight(
+            weekly, kpi_label, kpi_metric=kpi_metric)
         if not b:
             return ""
         return _section(b["title"], _chart_costper(b["per_channel"])
@@ -521,11 +527,13 @@ def build_report(root: Path | None = None, audience: str | None = None,
     client_mode = audience != "internal"
 
     # --- surrounding matter --------------------------------------------------------
-    tiles = _tiles_html(insights.headline_tiles(weekly, kpi_label))
+    tiles = _tiles_html(insights.headline_tiles(
+        weekly, kpi_label, kpi_metric=kpi_metric))
     # the exec hero: spend x cost-per combo, pinned after the tile row (same slot as
     # the dashboard Overview); absent when there's no measured series or < 3 months.
     hero = ""
-    eff = insights.spend_efficiency_trend(weekly, kpi_label)
+    eff = insights.spend_efficiency_trend(
+        weekly, kpi_label, kpi_metric=kpi_metric)
     if eff:
         hero = _section(
             eff["title"],
@@ -533,11 +541,13 @@ def build_report(root: Path | None = None, audience: str | None = None,
             + f'<p class="soft">Monthly paid spend (bars) with cost per '
               f'analytics-measured {html.escape(_singular(kpi_label))} overlaid '
               f'(line).</p>')
-    lede = _md_to_html(insights.topline_summary(weekly, kpi_label))
+    lede = _md_to_html(insights.topline_summary(
+        weekly, kpi_label, kpi_metric=kpi_metric))
     scorecard = _scorecard_html(insights.tier_scorecard(
         weekly, tier, targets=targets, kpi_label=kpi_label,
-        config_target_keys=set(res.client_target_keys)))
-    channel_tbl = _channel_summary_html(weekly, kpi_label)
+        config_target_keys=set(res.client_target_keys),
+        kpi_metric=kpi_metric))
+    channel_tbl = _channel_summary_html(weekly, kpi_label, kpi_metric)
 
     # deterministic next steps (no LLM): the eligibility engine's computed recommendations
     mmm = load_mmm(root / "outputs")
