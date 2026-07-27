@@ -1,6 +1,14 @@
-> **Status: discovery notes, not a plan.** Captured 2026-07-24 while testing the Setup/intake
-> flow (`docs/design-intake-agent.md`) against fresh CLIENTXYZ data. Two findings: one fixed
-> immediately (a config footgun), one scoped as an open product question for later.
+> **Status: RESOLVED 2026-07-24.** Finding 1 (the config footgun) was fixed the same day.
+> Finding 2 (only two pluggable metrics) is now resolved by the `codex/objective-aware-reporting`
+> branch, merged into `main` at `be8b3a3`: `metrics.py`'s `KPI_METRICS` expanded from 2 to 8
+> candidates (adds clicks/impressions/video_views/page_views/sessions/engaged_sessions), each
+> still gated by "has a positive value in the loaded data"; the claims-vs-measured honesty
+> visual is correctly scoped to only render `if col == "key_events"` (direction 1 below) rather
+> than forcing a fabricated comparison for other metrics; and `reporting/objectives.py` goes
+> further, giving each campaign an inferred/confirmed objective (awareness/engagement/
+> conversion) with its own sensible metric priority list, so mixed-objective accounts get
+> honest per-objective sections instead of one forced account-wide KPI. Kept below for the
+> original trace/reasoning.
 
 # Notes: Overview didn't follow the Setup-confirmed metric, and only two metrics are pluggable
 
